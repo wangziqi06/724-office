@@ -9,6 +9,7 @@ Receive messaging platform callbacks, parse sender_id:
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 import hashlib
+import hmac
 import http.client
 import json
 import logging
@@ -32,6 +33,9 @@ ENV_FILE_PATH = os.environ.get("ENV_FILE_PATH", "/data/env/.env")
 MAX_CONTAINERS = int(os.environ.get("MAX_CONTAINERS", "20"))
 CONTAINER_MEMORY = os.environ.get("CONTAINER_MEMORY", "256m")
 PROVISION_TIMEOUT = int(os.environ.get("PROVISION_TIMEOUT", "45"))
+# Shared secret for /api/chat (voice). Must match the backend's api_token.
+# Empty = /api/chat disabled (fail closed).
+AGENT_API_TOKEN = os.environ.get("AGENT_API_TOKEN", "")
 
 ROUTING = {}
 _routing_lock = threading.Lock()
@@ -41,6 +45,16 @@ _provision_lock = threading.Lock()  # one provision at a time
 # key = "sender_id:body_hash" -> timestamp
 _recent_callbacks = {}
 _recent_callbacks_lock = threading.Lock()
+
+def _api_authorized(headers):
+    """Bearer-token check for /api/chat. No token configured = always deny."""
+    if not AGENT_API_TOKEN:
+        return False
+    auth = headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(auth[len("Bearer "):].encode(), AGENT_API_TOKEN.encode())
+
 
 def _is_internal(addr):
     """Check if request is from Docker internal network (172.x) or localhost"""
@@ -361,6 +375,11 @@ class RouterHandler(BaseHTTPRequestHandler):
 
         # /api/chat — Jetson voice, sync proxy to DEFAULT_BACKEND
         if self.path == "/api/chat":
+            if not _api_authorized(self.headers):
+                reason = "AGENT_API_TOKEN not set" if not AGENT_API_TOKEN else "bad or missing token"
+                log.warning("[api/chat] rejected from %s: %s", self.client_address[0], reason)
+                self._respond(401, b'{"error": "unauthorized"}')
+                return
             if not DEFAULT_BACKEND:
                 self._respond(503, b"")
                 return
@@ -370,11 +389,11 @@ class RouterHandler(BaseHTTPRequestHandler):
 
         # Messaging callback paths: root + /message + /msg/callback all use routing logic
         CALLBACK_PATHS = ("/", "", "/message", "/msg/callback")
+        # Unknown paths are not forwarded: a blind passthrough would expose every
+        # backend endpoint (e.g. /test) on the public port.
         if self.path not in CALLBACK_PATHS:
-            if DEFAULT_BACKEND:
-                status, resp_body = forward(DEFAULT_BACKEND + self.path, body, dict(self.headers))
-                # Already returned 200, do not respond again
-            self._respond(200, b"")
+            log.warning("[router] rejected unknown POST path %s from %s", self.path, self.client_address[0])
+            self._respond(404, b"")
             return
 
         # Messaging callback — return 200 immediately, process in background

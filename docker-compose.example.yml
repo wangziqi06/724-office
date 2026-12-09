@@ -15,6 +15,7 @@ services:
       TZ: UTC
       ROUTING_FILE: /data/router/routing.json
       DEFAULT_BACKEND: http://agent-default:8080
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN}  # required for /api/chat; must equal backend api_token
       GROUP_CHAT_BACKEND: http://agent-group:8080
       HOST_DATA_DIR: /data/agent/containers
       APP_IMAGE: agent-app:latest

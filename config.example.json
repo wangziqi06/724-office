@@ -26,6 +26,7 @@
   "owner_ids": ["YOUR_OWNER_USER_ID"],
   "workspace": "./workspace",
   "port": 8080,
+  "api_token": "LONG_RANDOM_SECRET_FOR_API_CHAT",
   "debounce_seconds": 3.0,
   "page_base_url": "https://your-server-ip/p",
   "memory": {

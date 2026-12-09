@@ -56,6 +56,10 @@ for _oid in CONFIG.get("owner_ids", []):
     if _sid not in USERS:
         USERS[_sid] = {"owner_id": _sid, "name": "owner", "workspace": WORKSPACE, "model": CONFIG["models"]["default"]}
 PORT = CONFIG.get("port", 8080)
+# Shared secret for direct-to-agent HTTP endpoints (/api/chat, /test).
+# These skip the owner_ids check of messaging callbacks, so they must not be
+# reachable without a token. Empty = endpoints disabled (fail closed).
+API_TOKEN = str(CONFIG.get("api_token") or os.environ.get("AGENT_API_TOKEN", ""))
 DEBOUNCE_SECONDS = CONFIG.get("debounce_seconds", 1.5)
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 JOBS_FILE = os.path.join(DATA_DIR, "jobs.json")
@@ -908,6 +912,20 @@ def handle_callback(data):
 #  HTTP Server
 # ============================================================
 
+# Paths that call the LLM directly, without the owner_ids check of messaging callbacks
+PROTECTED_PATHS = ("/api/chat", "/test")
+
+
+def _api_authorized(headers):
+    """Bearer-token check for PROTECTED_PATHS. No token configured = always deny."""
+    if not API_TOKEN:
+        return False
+    auth = headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(auth[len("Bearer "):].encode(), API_TOKEN.encode())
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -924,6 +942,15 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = self.rfile.read(length)
+
+        if self.path in PROTECTED_PATHS and not _api_authorized(self.headers):
+            reason = "api_token not configured" if not API_TOKEN else "bad or missing token"
+            log.warning(f"[http] rejected {self.path} from {self.client_address[0]}: {reason}")
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"unauthorized"}')
+            return
 
         try:
             data = json.loads(body.decode("utf-8"))
